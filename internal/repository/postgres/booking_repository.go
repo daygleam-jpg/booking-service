@@ -39,14 +39,16 @@ func (r *bookingRepository) CreateBooking(booking domain.Booking) (int64, error)
 	return bookingID, err
 }
 
-func (r *bookingRepository) CancelBooking(bookingID int) error {
+func (r *bookingRepository) CancelBooking(bookingID int, userID int) error {
 	query := `
 		UPDATE bookings
 		SET status = 'cancelled'
 		WHERE id = $1
+		  AND user_id = $2
+		  AND status = 'confirmed'
 	`
 
-	result, err := r.db.Exec(query, bookingID)
+	result, err := r.db.Exec(query, bookingID, userID)
 	if err != nil {
 		return err
 	}

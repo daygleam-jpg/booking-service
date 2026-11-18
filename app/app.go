@@ -28,6 +28,15 @@ func New() (*App, error) {
 		return nil, fmt.Errorf("database connection failed: %w", err)
 	}
 
+	// JWT configuration
+	jwtSecret := os.Getenv("JWT_SECRET")
+
+	tokenService, err := httpadapter.NewTokenService(jwtSecret)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("JWT configuration failed: %w", err)
+	}
+
 	// Hotels
 	hotelRepo := postgres.NewHotelRepository(db)
 	hotelUC := usecase.NewHotelUseCase(hotelRepo)
@@ -43,10 +52,29 @@ func New() (*App, error) {
 	bookingUC := usecase.NewBookingUseCase(roomRepo, bookingRepo)
 	bookingHandler := httpadapter.NewBookingHandler(bookingUC)
 
+	// Users and authentication
+	userRepo := postgres.NewUserRepository(db)
+	userUC := usecase.NewUserUseCase(userRepo)
+	userHandler := httpadapter.NewUserHandler(userUC, tokenService)
+
+	// Admin: user management
+	adminUserUC := usecase.NewAdminUserUseCase(userRepo)
+	adminUserHandler := httpadapter.NewAdminUserHandler(adminUserUC)
+
+	// Authentication middleware
+	authMiddleware := httpadapter.NewAuthMiddleware(
+		tokenService,
+		userUC,
+	)
+
+	// HTTP router
 	router := httpadapter.NewRouter(
 		hotelHandler,
 		roomHandler,
 		bookingHandler,
+		userHandler,
+		adminUserHandler,
+		authMiddleware,
 	)
 
 	return &App{

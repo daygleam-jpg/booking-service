@@ -14,7 +14,7 @@ type bookingRoomRepository interface {
 
 type bookingRepository interface {
 	CreateBooking(booking domain.Booking) (int64, error)
-	CancelBooking(bookingID int) error
+	CancelBooking(bookingID int, userID int) error
 }
 
 type BookingUseCase struct {
@@ -82,6 +82,10 @@ func (uc *BookingUseCase) CreateBooking(input CreateBookingInput) (int64, error)
 	return bookingID, nil
 }
 
-func (uc *BookingUseCase) CancelBooking(bookingID int) error {
-	return uc.bookingRepo.CancelBooking(bookingID)
+func (uc *BookingUseCase) CancelBooking(bookingID int, userID int) error {
+	if bookingID <= 0 || userID <= 0 {
+		return errors.New("invalid booking or user ID")
+	}
+
+	return uc.bookingRepo.CancelBooking(bookingID, userID)
 }
