@@ -28,7 +28,7 @@ func New() (*App, error) {
 		return nil, fmt.Errorf("database connection failed: %w", err)
 	}
 
-	// JWT configuration
+	// JWT
 	jwtSecret := os.Getenv("JWT_SECRET")
 
 	tokenService, err := httpadapter.NewTokenService(jwtSecret)
@@ -52,22 +52,22 @@ func New() (*App, error) {
 	bookingUC := usecase.NewBookingUseCase(roomRepo, bookingRepo)
 	bookingHandler := httpadapter.NewBookingHandler(bookingUC)
 
-	// Users and authentication
+	// Users
 	userRepo := postgres.NewUserRepository(db)
 	userUC := usecase.NewUserUseCase(userRepo)
 	userHandler := httpadapter.NewUserHandler(userUC, tokenService)
 
-	// Admin: user management
+	// Admin
 	adminUserUC := usecase.NewAdminUserUseCase(userRepo)
 	adminUserHandler := httpadapter.NewAdminUserHandler(adminUserUC)
 
-	// Authentication middleware
+	// Middleware
 	authMiddleware := httpadapter.NewAuthMiddleware(
 		tokenService,
 		userUC,
 	)
 
-	// HTTP router
+	// Router
 	router := httpadapter.NewRouter(
 		hotelHandler,
 		roomHandler,
@@ -86,12 +86,17 @@ func New() (*App, error) {
 func (a *App) Run() error {
 	defer a.db.Close()
 
-	server := &http.Server{
-		Addr:    ":8080",
-		Handler: a.router,
+	// Основной API
+	apiServer := &http.Server{
+		Addr:              ":8080",
+		Handler:           a.router,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// Listen for interrupt and termination signals.
+	// Отдельный сервер профилирования
+	pprofServer := newPprofServer()
+
+	// Обработка Ctrl+C и SIGTERM
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -99,40 +104,74 @@ func (a *App) Run() error {
 	)
 	defer stop()
 
-	serverErr := make(chan error, 1)
+	type serverResult struct {
+		name string
+		err  error
+	}
 
+	serverErrors := make(chan serverResult, 2)
+
+	// Запускаем основной API
 	go func() {
-		log.Println("Server started on :8080")
-		serverErr <- server.ListenAndServe()
+		log.Println("API server starting on :8080")
+
+		serverErrors <- serverResult{
+			name: "API",
+			err:  apiServer.ListenAndServe(),
+		}
 	}()
 
+	// Запускаем pprof
+	go func() {
+		log.Println("pprof server starting on 127.0.0.1:6060")
+
+		serverErrors <- serverResult{
+			name: "pprof",
+			err:  pprofServer.ListenAndServe(),
+		}
+	}()
+
+	var runErr error
+
+	// Ждём сигнала остановки или ошибки сервера
 	select {
-	case err := <-serverErr:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server failed: %w", err)
+	case result := <-serverErrors:
+		if !errors.Is(result.err, http.ErrServerClosed) {
+			runErr = fmt.Errorf(
+				"%s server failed: %w",
+				result.name,
+				result.err,
+			)
 		}
 
 	case <-ctx.Done():
 		log.Println("Shutdown signal received")
-
-		shutdownCtx, cancel := context.WithTimeout(
-			context.Background(),
-			10*time.Second,
-		)
-		defer cancel()
-
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			_ = server.Close()
-			return fmt.Errorf("graceful shutdown failed: %w", err)
-		}
-
-		if err := <-serverErr; err != nil &&
-			!errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server failed: %w", err)
-		}
-
-		log.Println("Server stopped gracefully")
 	}
 
-	return nil
+	// Даём серверам до 10 секунд на завершение
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer cancel()
+
+	if err := apiServer.Shutdown(shutdownCtx); err != nil {
+		_ = apiServer.Close()
+
+		if runErr == nil {
+			runErr = fmt.Errorf("API shutdown failed: %w", err)
+		}
+	}
+
+	if err := pprofServer.Shutdown(shutdownCtx); err != nil {
+		_ = pprofServer.Close()
+
+		if runErr == nil {
+			runErr = fmt.Errorf("pprof shutdown failed: %w", err)
+		}
+	}
+
+	log.Println("Servers stopped")
+
+	return runErr
 }
